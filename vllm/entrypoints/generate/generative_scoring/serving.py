@@ -17,7 +17,11 @@ from fastapi import Request
 from pydantic import Field, model_validator
 
 from vllm.engine.protocol import EngineClient
-from vllm.entrypoints.generate.base.protocol import validate_cache_salt
+from vllm.entrypoints.generate.base.protocol import (
+    PRIORITY_MAX,
+    PRIORITY_MIN,
+    validate_cache_salt,
+)
 from vllm.entrypoints.generate.label_reads import next_token_label_reads
 from vllm.entrypoints.openai.models.serving import OpenAIServingModels
 from vllm.entrypoints.serve.engine.protocol import (
@@ -101,8 +105,8 @@ class GenerativeScoringRequest(OpenAIBaseModel):
     )
     priority: int = Field(
         default=0,
-        ge=-(2**63),
-        le=2**63 - 1,
+        ge=PRIORITY_MIN,
+        le=PRIORITY_MAX,
         description=(
             "The priority of the request (lower means earlier handling; default: 0)."
         ),
@@ -301,7 +305,7 @@ class ServingGenerativeScoring(BaseServing):
                 request_id,
                 lora_request=lora_request,
                 trace_headers=trace_headers,
-                priority=request.priority,
+                priority=self._get_priority(request, raw_request),
                 data_parallel_rank=self._get_data_parallel_rank(raw_request),
             )
         except asyncio.CancelledError:

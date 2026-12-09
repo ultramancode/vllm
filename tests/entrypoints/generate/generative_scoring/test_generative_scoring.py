@@ -18,6 +18,7 @@ from unittest.mock import MagicMock
 
 import pytest
 from fastapi import Request
+from pydantic import ValidationError
 
 from vllm.config.multimodal import MultiModalConfig
 from vllm.entrypoints.generate.generative_scoring.serving import (
@@ -262,6 +263,31 @@ class TestValidation:
         assert isinstance(result, ErrorResponse)
         assert expected_error in result.error.message.lower()
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("priority", [-(2**31) - 1, 2**31])
+    async def test_priority_is_bounded_to_int32(self, priority):
+        """The body and the X-Vllm-Priority header share the int32 range."""
+        with pytest.raises(ValidationError, match="priority"):
+            GenerativeScoringRequest(
+                model=MODEL_NAME,
+                query=[100],
+                items=[[200]],
+                label_token_ids=[1234, 5678],
+                priority=priority,
+            )
+
+        serving = _create_serving(_create_mock_engine())
+        request = GenerativeScoringRequest(
+            model=MODEL_NAME, query=[100], items=[[200]], label_token_ids=[1234, 5678]
+        )
+        headers = [(b"x-vllm-priority", str(priority).encode())]
+        result = await serving.create_generative_scoring(
+            request, Request({"type": "http", "headers": headers})
+        )
+
+        assert isinstance(result, ErrorResponse)
+        assert result.error.code == 400
+
 
 class TestPromptBuilding:
     """Tests for prompt construction and item ordering."""
@@ -344,6 +370,34 @@ class TestGeneration:
         assert len(result.data) == 2
         for item_result in result.data:
             assert 0.0 <= item_result.score <= 1.0
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("header,expected_priority", [(None, 7), ("3", 3)])
+    async def test_priority_header_overrides_the_body(self, header, expected_priority):
+        """The X-Vllm-Priority header overrides the body priority of every item."""
+        mock_engine = _create_mock_engine()
+        serving = _create_serving(mock_engine)
+        priorities = []
+
+        async def mock_generate(*args, priority=0, **kwargs):
+            priorities.append(priority)
+            yield _create_mock_request_output({1234: -0.5, 5678: -2.0})
+
+        mock_engine.generate = mock_generate
+        request = GenerativeScoringRequest(
+            model=MODEL_NAME,
+            query=[100, 101],
+            items=[[200], [300]],
+            label_token_ids=[1234, 5678],
+            priority=7,
+        )
+        headers = [] if header is None else [(b"x-vllm-priority", header.encode())]
+        result = await serving.create_generative_scoring(
+            request, Request({"type": "http", "headers": headers})
+        )
+
+        assert isinstance(result, GenerativeScoringResponse)
+        assert priorities == [expected_priority] * 2
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("header,expected_rank", [(None, None), ("3", 3)])
